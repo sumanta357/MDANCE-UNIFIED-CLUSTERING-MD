@@ -124,6 +124,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # scored inside its own partition (set false for the legacy
         # winner+runner-up candidate set)
         "cross_method_poses": True,
+        # pose-wise layer: every cluster of every successful method (rankings,
+        # plots and report always; candidate PDB export configurable)
+        "pose_wise_enabled": True,
+        "pose_wise_export_pdbs": True,
+        "pose_wise_structural_images": True,
     },
     "plots": {
         "tsne_enabled": False,       # t-SNE is slow; UMAP would add a heavy dep

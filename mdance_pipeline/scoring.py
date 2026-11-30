@@ -129,6 +129,7 @@ def cross_method_metrics(cands, X, D, N_atoms, info, cfg):
             "source_method": cand.get("method", ""),
             "source_family": cand.get("family", ""),
             "source_kind": cand.get("kind", ""),
+            "source_kinds": list(cand.get("kinds") or [cand.get("kind", "")]),
             "source_k": cand.get("k", None),
         })
     return rows
@@ -211,18 +212,44 @@ def score_candidates(rows, cfg) -> list[dict]:
         for r, v in zip(rows, s):
             r[f"score_{key}"] = (None if np.isnan(v) else round(float(v) * 100, 2))
     singleton_score = float(cfg["scoring"].get("singleton_cluster_score", 60.0))
+    dropped = [k for k in cfg["scoring"]["weights"] if k not in weights]
     for r in rows:
         total_w, total = 0.0, 0.0
+        raw_contrib: dict[str, float] = {}
+        used: dict[str, float] = {}
+        # a component dropped for the WHOLE run (e.g. no ligand) is recorded
+        # as missing for every pose, with its weight redistributed
+        missing: list[str] = list(dropped)
         for key, w in weights.items():
             v = r.get(f"score_{key}")
             if v is None:
+                missing.append(key)
+                r[f"contribution_{key}"] = None
                 continue
             v = float(v)
             if key == "population" and r["cluster_population"] <= 1:
                 v = min(v, singleton_score)   # documented singleton handling
+            raw_contrib[key] = w * v
             total += w * v
             total_w += w
         r["final_score"] = round(total / max(total_w, 1e-9), 2)
+        # Weighted contribution of each component in final-score points
+        # (they sum exactly to final_score; nothing is silently zeroed).
+        for key in weights:
+            r[f"contribution_{key}"] = (
+                round(raw_contrib[key] / max(total_w, 1e-9), 4)
+                if key in raw_contrib else None)
+            used[key] = round(weights[key] / max(total_w, 1e-9), 6)
+        r["weights_used"] = used
+        r["missing_metrics"] = missing
+        r["weight_renormalized"] = bool(missing)
+        r["scoring_explanation"] = (
+            "final = sum(weight_k * normalized_component_k) / sum(weight_k) "
+            "over the components available for this pose"
+            + (f"; omitted (missing data): {', '.join(missing)}; remaining "
+               "weights renormalized" if missing else "")
+            + (f"; ligand absent, interaction weight removed "
+               f"({', '.join(dropped)})" if dropped else ""))
         out.append(r)
     out.sort(key=lambda r: -r["final_score"])
     for rank, r in enumerate(out, 1):

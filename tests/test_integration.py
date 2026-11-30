@@ -403,3 +403,94 @@ def test_full_pipeline_end_to_end(synth_traj, tmp_path, capsys):
     assert "FINAL BEST REPRESENTATIVE FRAME" in captured
     assert "01_FINAL_RESULTS/BEST_POSE.pdb" in captured
     assert scores == sorted(scores, reverse=True)
+
+    # --- pose-wise layer (always on, NOT dependent on --full-output) ------
+    pw = os.path.join(str(out_dir), "04_ADVANCED_ANALYSIS",
+                      "POSE_WISE_RESULTS")
+    for rel in ("POSE_WISE_RANKING.csv", "BEST_POSE_PER_CLUSTER.csv",
+                "BEST_POSE_PER_METHOD.csv", "GLOBAL_BEST_POSE.csv",
+                "POSE_WISE_SCORE_DETAIL.csv",
+                "POSE_WISE_ANALYSIS_REPORT.txt",
+                "PLOTS/POSE_WISE_RANKING.png",
+                "PLOTS/POSE_SCORE_BREAKDOWN.png",
+                "PLOTS/METHOD_VS_POSE_SCORE.png",
+                "PLOTS/CLUSTER_WISE_POSE_RANKING.png",
+                "PLOTS/GLOBAL_TOP_POSES.png",
+                "PLOTS/POSE_SCORE_DISTRIBUTION.png",
+                "PLOTS/POSE_INTERACTION_COMPARISON.png",
+                "PLOTS/POSE_SENSITIVITY_ANALYSIS.png"):
+        path = os.path.join(pw, rel)
+        assert os.path.isfile(path), f"missing pose-wise output: {rel}"
+        assert os.path.getsize(path) > 0, f"empty pose-wise output: {rel}"
+    with open(os.path.join(pw, "POSE_WISE_RANKING.csv")) as fh:
+        pwrows = list(csvmod.DictReader(fh))
+    assert pwrows, "POSE_WISE_RANKING.csv is empty"
+    pw_scores = [float(r["Final_Composite_Score"]) for r in pwrows]
+    assert pw_scores == sorted(pw_scores, reverse=True)
+    assert [int(r["Overall_Rank"]) for r in pwrows] == list(
+        range(1, len(pwrows) + 1))
+    # every candidate has a real-frame PDB inside a per-method directory
+    for r in pwrows:
+        pdb_path = os.path.join(str(out_dir), r["PDB_Path"])
+        assert os.path.isfile(pdb_path), f"missing pose PDB {pdb_path}"
+        # PDB/<METHOD>/<CLUSTER>/<FILE>.pdb
+        assert os.path.basename(os.path.dirname(pdb_path)) == \
+            f"C{int(r['Cluster_ID']):03d}"
+        assert os.path.basename(os.path.dirname(os.path.dirname(pdb_path)))
+        assert int(r["Original_Frame_Index"]) == 2 + 2 * int(
+            r["Processed_Frame_Index"])
+    # best-per-cluster is the maximum inside every (method, cluster) group
+    with open(os.path.join(pw, "BEST_POSE_PER_CLUSTER.csv")) as fh:
+        per_cluster = list(csvmod.DictReader(fh))
+    grouped = {}
+    for r in pwrows:
+        grouped.setdefault((r["Clustering_Method"], r["Cluster_ID"]),
+                           []).append(float(r["Final_Composite_Score"]))
+    assert {(r["Clustering_Method"], r["Cluster_ID"])
+            for r in per_cluster} == set(grouped)
+    for r in per_cluster:
+        key = (r["Clustering_Method"], r["Cluster_ID"])
+        assert float(r["Final_Composite_Score"]) == max(grouped[key])
+    # best-per-method covers every method and the global best is rank 1
+    with open(os.path.join(pw, "BEST_POSE_PER_METHOD.csv")) as fh:
+        per_method = list(csvmod.DictReader(fh))
+    assert {r["Clustering_Method"] for r in per_method} == {
+        r["Clustering_Method"] for r in pwrows}
+    with open(os.path.join(pw, "GLOBAL_BEST_POSE.csv")) as fh:
+        global_best = list(csvmod.DictReader(fh))
+    assert len(global_best) == 1
+    assert global_best[0]["Final_Composite_Score"] == \
+        pwrows[0]["Final_Composite_Score"]
+    # a pose PDB is the actual processed trajectory frame
+    u_proc.trajectory[int(global_best[0]["Processed_Frame_Index"])]
+    u_pose = mda.Universe(os.path.join(str(out_dir),
+                                       global_best[0]["PDB_Path"]))
+    assert u_pose.atoms.n_atoms == len(u_proc.atoms.positions)
+    assert np.allclose(u_pose.atoms.positions, u_proc.atoms.positions,
+                       atol=1e-3)
+    # pose-wise report answers the required questions independently
+    with open(os.path.join(pw, "POSE_WISE_ANALYSIS_REPORT.txt")) as fh:
+        pwbody = fh.read()
+    for phrase in ("1. SUCCESSFUL CLUSTERING METHODS",
+                   "3. TOTAL CANDIDATE POSES",
+                   "4. TOTAL UNIQUE CANDIDATE FRAMES",
+                   "8. GLOBAL BEST REPRESENTATIVE POSE",
+                   "10. FULL SIX-COMPONENT SCORING BREAKDOWN",
+                   "12. POSE WINNER VS BEST CLUSTERING METHOD",
+                   "13. SENSITIVITY ANALYSIS",
+                   "14. MISSING DATA, SKIPPED METHODS AND LIMITATIONS"):
+        assert phrase in pwbody, f"pose-wise report missing: {phrase}"
+    assert "best CLUSTERING METHOD and best POSE are independent" in pwbody
+    # existing final outputs were extended, not replaced
+    with open(os.path.join(str(out_dir), "01_FINAL_RESULTS",
+                           "FINAL_REPORT.txt")) as fh:
+        extended = fh.read()
+    assert "BEST CLUSTERING METHOD (cluster validation)" in extended
+    assert "POSE-WISE ANALYSIS (all methods, all clusters)" in extended
+    with open(os.path.join(str(out_dir), "01_FINAL_RESULTS",
+                           "FINAL_SUMMARY.csv")) as fh:
+        fs2 = {r["Item"]: r["Value"] for r in csvmod.DictReader(fh)}
+    assert fs2["Best clustering method"]  # pre-existing entry preserved
+    assert fs2["Pose-wise candidates scored"] == str(len(pwrows))
+    assert fs2["Pose-wise global best PDB"] == \
+        global_best[0]["PDB_Path"]

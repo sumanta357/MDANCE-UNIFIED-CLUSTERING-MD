@@ -143,13 +143,19 @@ def collect_method_candidates(pipe) -> tuple[dict, list[dict]]:
             continue
         for cid in sorted(stats):
             st = stats[cid]
-            kinds = [("medoid", st["medoid_frame"])]
-            # when the medoid IS the frame nearest the centroid, one entry is
-            # enough: the same pose would otherwise be scored twice
-            if write_centroid and \
-                    st["nearest_to_centroid"] != st["medoid_frame"]:
-                kinds.append(("nearest_centroid", st["nearest_to_centroid"]))
-            for kind, frame in kinds:
+            # Every cluster contributes its medoid and, when enabled, the frame
+            # nearest to its centroid. If both are the SAME actual frame the
+            # pose is scored once but both representative-type labels are kept
+            # in the metadata (``kinds``).
+            kinds = [("medoid", st["medoid_frame"], ["medoid"])]
+            if write_centroid:
+                if st["nearest_to_centroid"] != st["medoid_frame"]:
+                    kinds.append(("nearest_centroid", st["nearest_to_centroid"],
+                                  ["nearest_centroid"]))
+                else:
+                    kinds[0] = ("medoid", st["medoid_frame"],
+                                ["medoid", "nearest_centroid"])
+            for kind, frame, kind_labels in kinds:
                 candidates.append({
                     "frame": int(frame),
                     "labels": sol.labels,
@@ -160,6 +166,7 @@ def collect_method_candidates(pipe) -> tuple[dict, list[dict]]:
                     "solution": sol,
                     "k": int(sol.n_clusters),
                     "kind": kind,
+                    "kinds": list(kind_labels),
                     "population": int(st["population"]),
                     "tag": (f"{_family_root(family)}:{sol.name}:"
                             f"{kind}(c{cid + 1})"),

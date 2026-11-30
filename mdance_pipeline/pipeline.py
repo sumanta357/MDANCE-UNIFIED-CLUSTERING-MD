@@ -10,9 +10,10 @@ import numpy as np
 
 from mdance_pipeline import (clustering, features as feat, gromacs_bench,
                              k_selection, method_representatives as method_reps,
-                             output_layout as layout, preprocess as pre,
-                             reports, representatives as reps, scoring,
-                             validation as val, utils, visualization as viz)
+                             output_layout as layout, pose_wise,
+                             preprocess as pre, reports, representatives as reps,
+                             scoring, validation as val, utils,
+                             visualization as viz)
 from mdance_pipeline.config import validate_config
 
 
@@ -42,6 +43,7 @@ class Pipeline:
         self.method_summary: dict = {}
         self.chosen_methods: dict = {}
         self.pose_rows: list[dict] = []
+        self.pose_wise_summary: dict = {}
 
     # ------------------------------------------------------------- entry
     def run(self) -> dict:
@@ -498,6 +500,11 @@ class Pipeline:
                                  f"_cluster{r['cluster_id'] + 1}"
                                  f"_frame{r['original_frame']}.pdb"),
                     logger=log)
+        # Pose-wise layer: every cluster of every successful method, each
+        # pose scored inside its own partition. Always generated (independent
+        # of --full-output), purely additive to the method-wise results.
+        if self.cfg["scoring"].get("pose_wise_enabled", True):
+            self.pose_wise_summary = pose_wise.run(self, rows)
         self._annotate_recommendation(rows)
 
         import yaml
@@ -1092,6 +1099,10 @@ class Pipeline:
         utils.write_csv(os.path.join(self.out_dir, layout.FINAL_DIR,
                                      "FINAL_SUMMARY.csv"),
                         ["Item", "Value"], summary)
+        # Additive pose-wise section (existing entries are preserved).
+        if getattr(self, "pose_wise_summary", None):
+            pose_wise.append_to_final_outputs(self, best_row,
+                                             self.pose_wise_summary)
 
         # Full solution-level summary stays available for reproducibility.
         rows = [[s.name, s.native, s.n_clusters, s.time_s, s.mem_mb,
@@ -1270,6 +1281,11 @@ def layout_readme() -> str:
         "04_ADVANCED_ANALYSIS/   diagnostics and optional detail",
         "    CANDIDATE_FRAMES/   every scored candidate (--full-output only)",
         "    CLUSTER_MEDOIDS/    per-cluster medoids (--full-output only)",
+        "    POSE_WISE_RESULTS/  every cluster of every method (always) ",
+        "        POSE_WISE_RANKING.csv, BEST_POSE_PER_CLUSTER.csv,",
+        "        BEST_POSE_PER_METHOD.csv, GLOBAL_BEST_POSE.csv,",
+        "        POSE_WISE_SCORE_DETAIL.csv, PDB/<METHOD>/, PLOTS/,",
+        "        STRUCTURAL_IMAGES/, POSE_WISE_ANALYSIS_REPORT.txt",
         "    SENSITIVITY_ANALYSIS/",
         "    INTERMEDIATE_RESULTS/  K scan, labels, raw metrics, reports",
         "    DIAGNOSTIC_PLOTS/   non-primary plots (kept, not deleted)",

@@ -85,6 +85,9 @@ scoring:
   sensitivity_draws: 120
   sensitivity_dirichlet_strength: 8.0
   cross_method_poses: true        # compare poses from EVERY method, each scored in its own partition
+  pose_wise_enabled: true         # full pose-wise layer under 04_ADVANCED_ANALYSIS/POSE_WISE_RESULTS
+  pose_wise_export_pdbs: true     # write every scored candidate pose as a real trajectory frame
+  pose_wise_structural_images: true   # PyMOL renders when PyMOL is available
 
 plots:
   tsne_enabled: false
