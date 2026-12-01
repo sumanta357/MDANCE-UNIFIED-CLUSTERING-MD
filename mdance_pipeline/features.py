@@ -36,6 +36,11 @@ def msd_pairwise_chunked(X: np.ndarray, N_atoms: int, chunk_size: int = 512,
         block = sq[i0:i1, None] + sq[None, :] - 2.0 * cross
         block = np.maximum(block, 0.0)
         D[i0:i1] = block / np.float32(2.0 * N_atoms)
+    # The expanded ||x_i - x_j||^2 form leaves a floating-point residual on the
+    # diagonal (typically 1e-14..1e-12). MSD(i, i) is exactly 0 by definition,
+    # and scikit-learn rejects any precomputed matrix with a non-zero diagonal
+    # (``silhouette_score`` with metric='precomputed'), so pin it to zero.
+    np.fill_diagonal(D, 0)
     return D
 
 

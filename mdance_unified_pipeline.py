@@ -381,8 +381,18 @@ def scan_equal(ctx, cfg):
                                   min_samples=cfg["min_samples"])
             clusters = mod.run()
             labels = np.full(n, -1, dtype=int)
+            # eQual returns the cluster *members* (feature rows), not frame
+            # indices; map each row back to the frame it came from.
+            row_to_frame = {}
+            for i, row in enumerate(np.ascontiguousarray(ctx["data"])):
+                row_to_frame.setdefault(row.tobytes(), []).append(i)
             for lab, key in enumerate(sorted(clusters.keys())):
-                labels[np.asarray(clusters[key], dtype=int)] = lab
+                for row in np.asarray(clusters[key],
+                                      dtype=np.asarray(ctx["data"]).dtype):
+                    frames = row_to_frame.get(
+                        np.ascontiguousarray(row).tobytes())
+                    if frames:
+                        labels[frames.pop()] = lab
             cands.append(make_candidate(ctx["data"], labels, thr, ctx["metric"], ctx["N_atoms"]))
         except Exception as err:
             print(f"    threshold={thr:.4g}: failed ({err})")

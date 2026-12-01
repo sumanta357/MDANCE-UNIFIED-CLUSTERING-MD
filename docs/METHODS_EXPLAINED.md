@@ -338,8 +338,14 @@ memory.
 **How it works.** New frames are added to the closest existing micro-cluster
 if they fall within `threshold`; otherwise a new micro-cluster is created.
 Micro-clusters are then merged into final clusters. The pipeline converts its
-MSD threshold into the RMSD-style tolerance mdBIRCH expects internally
-(`t_inner = 2 * sqrt(MSD / n_features)`) and sweeps several thresholds.
+MSD threshold into the tolerance mdBIRCH expects internally and sweeps several
+thresholds. mdBIRCH merges while a cluster's mean squared deviation from its
+centroid stays within `t_inner² · n_features / 4`, so the conversion
+(`mdance_pipeline.clustering.mdbirch_threshold`) is
+`t_inner = sqrt(2 · N_atoms · MSD / n_features)`, i.e. `sqrt(2 · MSD / 3)` for
+Cartesian coordinates. The sweep threshold therefore means the same pairwise
+MSD at every system size (an earlier `2 * sqrt(MSD / n_features)` mapping made
+the tolerance shrink like `1/sqrt(N_atoms)` and over-split large systems).
 
 **Strengths:** memory-efficient and good at separating dense states.
 

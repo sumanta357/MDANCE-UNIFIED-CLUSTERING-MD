@@ -92,17 +92,48 @@ def ch_distance_space(D: np.ndarray, labels: np.ndarray,
 
 
 def cluster_medoids(D, labels, ids=None):
-    """Per-cluster medoid indices (pipeline-added; accurate argmin of the mean 
-    within-cluster distance row of each member)."""
+    """Per-cluster medoid indices (pipeline-added).
+
+    The medoid of a cluster is the member with the smallest mean distance to
+    the *other members of that same cluster*. Distances to frames outside the
+    cluster say nothing about within-cluster centrality, so averaging whole
+    matrix rows (as this previously did) let a frame that merely sits near a
+    neighbouring cluster win.
+    """
     medoids = {}
-    clusters = np.unique(labels[labels >= 0])
+    labels = np.asarray(labels)
+    clusters = (np.unique(labels[labels >= 0]) if ids is None
+                else np.asarray(ids))
     for c in clusters:
         idx = np.flatnonzero(labels == c)
         if len(idx) == 0:
             continue
-        mean_disp = D[idx].mean(axis=1)
-        medoids[int(c)] = int(idx[np.argmin(mean_disp)])
+        mean_disp = D[np.ix_(idx, idx)].mean(axis=1)
+        medoids[int(c)] = int(idx[int(np.argmin(mean_disp))])
     return medoids
+
+
+def silhouette_msd(D, labels) -> float | None:
+    """Silhouette score on a precomputed MSD matrix (pipeline-added).
+
+    scikit-learn refuses a precomputed matrix whose diagonal is not zero.
+    Builders in the wild (and any matrix assembled as an expanded
+    ||x_i - x_j||^2) carry a rounding residual there, which used to surface as
+    a silently missing silhouette. A residual diagonal is zeroed on a copy and
+    the score retried, so the metric is reported instead of dropped.
+    """
+    try:
+        return float(silhouette_score(D, labels, metric="precomputed"))
+    except Exception:
+        pass
+    try:
+        if not np.any(np.diagonal(D)):
+            return None
+        Dz = np.array(D, copy=True)
+        np.fill_diagonal(Dz, 0.0)
+        return float(silhouette_score(Dz, labels, metric="precomputed"))
+    except Exception:
+        return None
 
 
 def evaluate_solution(sol, D, X, N_atoms, t_override=None) -> Metrics:
@@ -130,10 +161,7 @@ def evaluate_solution(sol, D, X, N_atoms, t_override=None) -> Metrics:
     # requires 2 <= n_labels <= n_samples-1)
     if 2 <= len(clusters) <= n - 1 and list(clusters) and (
             sizes.min() >= 1):
-        try:
-            m.silhouette = float(silhouette_score(D, labels, metric="precomputed"))
-        except Exception:
-            m.silhouette = None
+        m.silhouette = silhouette_msd(D, labels)
     m.davies_bouldin = db_distance_space(D, labels, meds)
     m.calinski_harabasz = ch_distance_space(D, labels, meds)
 

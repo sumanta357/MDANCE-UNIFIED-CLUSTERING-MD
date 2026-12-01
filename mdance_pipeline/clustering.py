@@ -45,11 +45,48 @@ class Solution:
 
 
 def labels_from_clusters(clusters: dict, n: int) -> np.ndarray:
-    """dict {cluster_id: [indices]} -> dense label array (pipeline-added)."""
+    """dict {cluster_id: [frame indices]} -> dense label array (pipeline-added).
+
+    Only for methods whose cluster dict holds integer frame indices. Methods
+    that report the cluster members themselves (eQual) must use
+    :func:`labels_from_rows`.
+    """
     labels = np.full(n, -1, dtype=int)
     for cid, members in (clusters or {}).items():
         arr = np.asarray(members, dtype=int)
         labels[arr[arr < n]] = int(cid)
+    return labels
+
+
+def labels_from_rows(clusters: dict, data) -> np.ndarray:
+    """dict {cluster_id: [data rows]} -> dense label array (pipeline-added).
+
+    eQual's ``ExtendedQuality.run()`` returns the cluster *members*, i.e. the
+    feature vectors themselves, not frame indices (verified in
+    ``mdance/cluster/equal.py``: ``grow_clusters`` appends candidates drawn
+    from ``self.data``). Interpreting those rows as indices silently labels
+    frames by their coordinate values, so the rows are mapped back to their
+    original frames here.
+
+    Rows are located by exact value, which is how eQual itself identifies
+    membership (``self.data[~np.all(self.data == row, axis=1)]``) and is safe
+    because no arithmetic is applied to the stored rows. All members of one
+    cluster are consumed before the next, so a coordinate value duplicated
+    across clusters cannot double-label a frame. Frames no cluster claims stay
+    -1 (eQual's low-density rejection).
+    """
+    data = np.asarray(data)
+    labels = np.full(len(data), -1, dtype=int)
+    if not clusters:
+        return labels
+    buckets: dict[bytes, list[int]] = {}
+    for i, row in enumerate(np.ascontiguousarray(data)):
+        buckets.setdefault(row.tobytes(), []).append(i)
+    for cid, rows in clusters.items():
+        for row in np.asarray(rows, dtype=data.dtype):
+            idx = buckets.get(np.ascontiguousarray(row).tobytes())
+            if idx:
+                labels[idx.pop()] = int(cid)
     return labels
 
 
@@ -203,7 +240,7 @@ def run_equal(X, N_atoms, threshold, seed_method="greedy",
                                          seed_method=seed_method,
                                          reject_lowd=reject_lowd,
                                          min_samples=min_samples)
-        return labels_from_clusters(model.run(), len(subset))
+        return labels_from_rows(model.run(), X[subset])
 
     try:
         model = md_equal.ExtendedQuality(data=X, threshold=threshold,
@@ -212,7 +249,7 @@ def run_equal(X, N_atoms, threshold, seed_method="greedy",
                                          reject_lowd=reject_lowd,
                                          min_samples=min_samples)
         clusters = model.run()
-        labels = labels_from_clusters(clusters, X.shape[0])
+        labels = labels_from_rows(clusters, X)
         return Solution(
             name=f"equal/{seed_method}/t{threshold:.3g}",
             family=f"equal/{seed_method}",
@@ -313,18 +350,57 @@ def _initial_partition(X, k, seed=42) -> np.ndarray:
     return np.asarray(km.labels_, dtype=int)
 
 
-def run_mdbirch(X, threshold, branching_factor=50) -> Solution:
+def mdbirch_threshold(threshold: float, n_features: int,
+                      n_atoms: int | None = None) -> float:
+    """Pipeline pairwise-MSD threshold -> mdBirch's internal RMSD tolerance.
+
+    mdBirch accepts a merge when the merged cluster's mean squared deviation
+    from its centroid stays within ``t**2 * n_features / 4`` (verified in
+    ``mdance/cluster/mdbirch.py``: ``merge_accept`` tests
+    ``radius_sq <= threshold**2 / 4 * D`` with ``D = features``).
+
+    For two frames at pipeline MSD ``T`` the coordinate separation is
+    ``||x_i - x_j||**2 = 2 * N_atoms * T``, so a two-frame cluster has mean
+    squared deviation ``N_atoms * T / 2``. Requiring that to sit exactly on
+    mdBirch's bound gives::
+
+        t = sqrt(2 * N_atoms * T / n_features)
+
+    which is the point at which a pair separated by ``T`` just stops merging.
+    Inverting it here is what makes ``threshold`` mean the same physical
+    tolerance at every system size. (For Cartesian features,
+    ``n_features = 3 * N_atoms``, so ``t = sqrt(2 * T / 3)``.)
+
+    The previous mapping was ``t = 2 * sqrt(T / n_features)``. Because
+    ``n_features`` grows with the system, that tolerance shrank like
+    ``1 / sqrt(N_atoms)``: for a 48-atom selection it was ~4.9x tighter than
+    the requested pairwise MSD, so mdBirch over-split trajectories into far
+    more clusters than the sweep asked for.
+    """
+    n_features = max(int(n_features), 1)
+    if n_atoms is None:
+        # feature vectors are Cartesian coordinates: 3 per atom. A feature
+        # count that is not a multiple of 3 falls back to the N_atoms=1
+        # (non-MD) convention, which is exactly the above formula at 1.
+        n_atoms = n_features // 3 if n_features % 3 == 0 else 1
+    n_atoms = max(int(n_atoms), 1)
+    return float(np.sqrt(2.0 * n_atoms * max(float(threshold), 1e-12)
+                         / n_features))
+
+
+def run_mdbirch(X, threshold, branching_factor=50,
+                n_atoms: int | None = None) -> Solution:
     """Streaming BIRCH (MDANCE-native `mdBirch.fit` + get_cluster_mol_ids).
 
     MDANCE's module needs `set_merge()` to install its internal global
-    merge function (verified upstream behavior). `threshold` here is given
-    in the pipeline's MDANCE-pairwise-MSD units and converted to the
-    RMSD-style tolerance mdBirch expects internally (documented mapping
-    t_inner = 2*sqrt(MSD/3), which preserves the sweep ordering).
+    merge function (verified upstream behavior). `threshold` is given in the
+    pipeline's MDANCE-pairwise-MSD units and converted to mdBirch's internal
+    tolerance by :func:`mdbirch_threshold`, which keeps the sweep meaning the
+    same at every system size.
     """
     m0, t0 = _peak(), time.time()
     n_features = X.shape[1]
-    rms_tol = 2.0 * np.sqrt(max(float(threshold), 1e-12) / max(n_features, 1))
+    rms_tol = mdbirch_threshold(threshold, n_features, n_atoms)
 
     def _rerun(subset):
         md_mdbirch.set_merge('radius', features=n_features)
@@ -622,7 +698,7 @@ def run_all(X, D, N_atoms, cfg, logger, coverage: dict | None = None
         thresholds = sorted(set(t for t in thresholds if t > 0))
         bf = int(cl.get("mdbirch_branching_factor", 50))
         for thr in thresholds:
-            sol = run_mdbirch(X, thr, branching_factor=bf)
+            sol = run_mdbirch(X, thr, branching_factor=bf, n_atoms=N_atoms)
             if sol.error:
                 logger.warning("skip %s: %s", sol.name, sol.error)
             else:
