@@ -116,22 +116,47 @@ def cluster_medoids(D, labels, ids=None):
 def silhouette_msd(D, labels) -> float | None:
     """Silhouette score on a precomputed MSD matrix (pipeline-added).
 
-    scikit-learn refuses a precomputed matrix whose diagonal is not zero.
-    Builders in the wild (and any matrix assembled as an expanded
-    ||x_i - x_j||^2) carry a rounding residual there, which used to surface as
-    a silently missing silhouette. A residual diagonal is zeroed on a copy and
-    the score retried, so the metric is reported instead of dropped.
+    Three things scikit-learn does not do for us:
+
+    * **Noise is not a cluster.** Points labelled -1 (DBSCAN, eQual's
+      low-density rejection) are excluded and the remaining ids are relabelled
+      densely. They used to be handed to ``silhouette_score`` as one extra,
+      arbitrarily large cluster named -1, which changed every silhouette value
+      of the noise-free partition.
+    * **Residual diagonal.** ``silhouette_score(..., metric='precomputed')``
+      refuses a matrix whose diagonal is not exactly zero, and a matrix
+      assembled as an expanded ``||x_i - x_j||^2`` always carries a rounding
+      residual there. It is zeroed on a copy.
+    * **Asymmetry.** The silhouette formula assumes ``d(i, j) == d(j, i)``; a
+      matrix that is asymmetric (float32 round-off, or an asymmetric builder)
+      is symmetrised before scoring so the score is well defined.
+
+    Returns ``None`` when the score is not defined: ``D`` is None, fewer than
+    two clusters remain, or every point is its own cluster.
     """
+    if D is None:
+        return None
+    labels = np.asarray(labels, dtype=int)
+    keep = labels >= 0
+    if int(keep.sum()) < 2:
+        return None
+    y = labels[keep]
+    uniq = np.unique(y)
+    if uniq.size < 2 or uniq.size >= y.size:
+        return None
+    D = np.asarray(D)
+    if D.shape[0] < keep.size:
+        return None
+    sub = np.array(D[np.ix_(keep, keep)], dtype=float, copy=True)
+    if sub.shape != (y.size, y.size):
+        return None
+    if not np.allclose(sub, sub.T, rtol=0.0, atol=1e-12):
+        sub = 0.5 * (sub + sub.T)
+    np.fill_diagonal(sub, 0.0)
+    np.maximum(sub, 0.0, out=sub)
     try:
-        return float(silhouette_score(D, labels, metric="precomputed"))
-    except Exception:
-        pass
-    try:
-        if not np.any(np.diagonal(D)):
-            return None
-        Dz = np.array(D, copy=True)
-        np.fill_diagonal(Dz, 0.0)
-        return float(silhouette_score(Dz, labels, metric="precomputed"))
+        return float(silhouette_score(sub, np.searchsorted(uniq, y),
+                                      metric="precomputed"))
     except Exception:
         return None
 
@@ -156,11 +181,10 @@ def evaluate_solution(sol, D, X, N_atoms, t_override=None) -> Metrics:
         return m
     meds = cluster_medoids(D, labels)
 
-    # silhouette (precomputed MSD; needs >= 2 clusters, no singleton cluster
-    # without another member? sklearn requires each cluster size >= 2? It
-    # requires 2 <= n_labels <= n_samples-1)
-    if 2 <= len(clusters) <= n - 1 and list(clusters) and (
-            sizes.min() >= 1):
+    # silhouette (precomputed MSD; needs >= 2 clusters and at least two
+    # labelled frames). Noise points are excluded inside silhouette_msd, and
+    # a residual diagonal / asymmetric matrix is repaired there.
+    if 2 <= len(clusters) <= n - 1 and sizes.min() >= 1:
         m.silhouette = silhouette_msd(D, labels)
     m.davies_bouldin = db_distance_space(D, labels, meds)
     m.calinski_harabasz = ch_distance_space(D, labels, meds)

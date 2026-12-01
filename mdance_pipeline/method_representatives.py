@@ -234,7 +234,9 @@ def export_all_methods(pipe) -> dict:
                 "nearest_centroid_analysis_frame": near,
                 "nearest_centroid_original_frame": near_meta["original_frame"],
                 "nearest_centroid_time_ps": near_meta["time_ps"],
-                "msd_medoid_to_centroid": round(float(D[med, near]), 6),
+                "msd_medoid_to_centroid": round(
+                    float(D[med, near]) if D is not None else
+                    float(((X[med] - X[near]) ** 2).sum() / (2.0 * N)), 6),
             })
         if full_output:
             with open(os.path.join(dest, "representatives.csv"), "w",

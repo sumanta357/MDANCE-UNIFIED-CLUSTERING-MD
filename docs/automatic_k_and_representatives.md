@@ -31,6 +31,16 @@ evaluated on the **precomputed MDANCE MSD matrix** with
 `sum_i ||x_i - mean(C)||^2 / (2*N_atoms)` in MDANCE MSD units, so it is the
 within-cluster dispersion of the representation MDANCE actually clusters in.
 
+Every cluster of the partition is summed. A one-frame cluster contributes
+exactly 0 (its mean MSD to its own mean) and is included rather than skipped;
+if **no** cluster has two members there is no within-cluster spread to
+measure and the row's dispersion is reported as `nan`, not as a perfect `0`.
+When the frame count exceeds `features.max_frames_for_full_matrix` (no matrix
+materialised) the same quantity is evaluated from the coordinates with
+`sum_i ||x_i - mean(C)||^2 / (2*N_atoms)`, so the scan still runs; the
+distance-based support metrics and the GROMACS benchmark are then reported as
+unavailable instead of aborting the pipeline.
+
 Conventional Euclidean k-means inertia is **not** applied to the precomputed
 distance matrix (that would square distances twice and be dimensionally
 wrong). The K scan clusters with MDANCE-native `KmeansNANI` (`metric='MSD'`)

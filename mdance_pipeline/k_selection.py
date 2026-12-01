@@ -27,7 +27,13 @@ DISPERSION_DEFINITION = (
     "W(K) = sum_C (1/|C|) * sum_{i<j in C} d_MSD(i,j), evaluated on the "
     "precomputed MDANCE MSD matrix with d_MSD(i,j)=||x_i-x_j||^2/(2*N_atoms); "
     "for each cluster this equals sum_i ||x_i-mean(C)||^2/(2*N_atoms). "
-    "Conventional Euclidean k-means inertia was deliberately NOT used."
+    "Every cluster of the partition is included: a one-frame cluster "
+    "contributes exactly 0 instead of being skipped, and a partition in "
+    "which no cluster has two members is reported as nan (no spread to "
+    "measure) instead of as a perfect 0. When the full matrix is not "
+    "materialised (n above features.max_frames_for_full_matrix) the same "
+    "quantity is evaluated from the coordinates. Conventional Euclidean "
+    "k-means inertia was deliberately NOT used."
 )
 
 SUPPORT_METRICS = {
@@ -41,22 +47,61 @@ SUPPORT_METRICS = {
 # --------------------------------------------------------------------------
 # Dispersion in the MDANCE distance representation
 # --------------------------------------------------------------------------
-def within_cluster_dispersion(D: np.ndarray, labels: np.ndarray) -> float:
+def within_cluster_dispersion(D: np.ndarray | None, labels: np.ndarray,
+                              X: np.ndarray | None = None,
+                              n_atoms: int | None = None) -> float:
     """Sum over clusters of the mean within-cluster MDANCE MSD.
 
-    Uses the precomputed MDANCE MSD matrix only: for cluster C,
-    ``(1/|C|) * sum_{i<j} D[i, j]`` == ``sum_i ||x_i-mean(C)||^2/(2*N_atoms)``.
-    Noise points (label < 0) are ignored.
+    For cluster C on the precomputed MDANCE MSD matrix::
+
+        (1/|C|) * sum_{i<j} D[i, j] == sum_i ||x_i-mean(C)||^2/(2*N_atoms)
+
+    ``D=None`` (more frames than ``features.max_frames_for_full_matrix``) is
+    supported: the identical quantity is then evaluated from the coordinates
+    ``X`` with ``n_atoms``, so automatic K selection works without
+    materialising an n x n matrix.
+
+    Every cluster of the partition is evaluated. One-frame clusters used to be
+    skipped with a ``continue``, silently omitting part of the labelling; their
+    mean within-cluster MSD is exactly 0, so W is now the complete sum over the
+    whole partition. A partition in which *no* cluster has two members has no
+    within-cluster spread to measure and returns ``nan`` (it previously
+    returned 0.0, which made an over-fragmented partition look like the most
+    compact one). Noise points (label < 0) belong to no cluster and are
+    ignored.
     """
-    D = np.asarray(D)
     labels = np.asarray(labels, dtype=int)
+    clusters = np.unique(labels[labels >= 0])
+    if clusters.size == 0:
+        return 0.0
+    from_coords = D is None
+    if from_coords:
+        if X is None or n_atoms is None:
+            raise ValueError("within_cluster_dispersion needs D or (X, n_atoms)")
+        X = np.asarray(X, dtype=float)
+        denom = 2.0 * max(int(n_atoms), 1)
+    else:
+        D = np.asarray(D, dtype=float)
     total = 0.0
-    for c in np.unique(labels[labels >= 0]):
+    n_multi = 0
+    for c in clusters:
         idx = np.flatnonzero(labels == c)
         if idx.size < 2:
+            # singleton: mean MSD to its own mean is exactly 0. Its term is
+            # included (not skipped) so the sum covers the whole partition.
+            total += 0.0
             continue
-        block = D[np.ix_(idx, idx)]
-        total += float(block[np.triu_indices(idx.size, k=1)].sum() / idx.size)
+        n_multi += 1
+        if from_coords:
+            sub = X[idx]
+            sub = sub - sub.mean(axis=0)
+            total += float((sub ** 2).sum() / denom)
+        else:
+            block = D[np.ix_(idx, idx)]
+            total += float(block[np.triu_indices(idx.size, k=1)].sum()
+                           / idx.size)
+    if n_multi == 0 and labels.size > 1:
+        return float("nan")
     return total
 
 
@@ -136,14 +181,12 @@ def _metrics_for(X, D, labels, cfg, seed):
                                       for c, n in zip(clusters, counts)}
     if len(clusters) < 2:
         return out
+    if D is None:
+        # no distance matrix (n above max_frames_for_full_matrix): support
+        # metrics are distance-based, the scan keeps dispersion + stability
+        return out
     if len(clusters) < len(y):
-        try:
-            from sklearn.metrics import silhouette_score
-            out["silhouette"] = float(
-                silhouette_score(D[np.ix_(valid, valid)], y,
-                                 metric="precomputed"))
-        except Exception:
-            out["silhouette"] = None
+        out["silhouette"] = val.silhouette_msd(D, labels)
     try:
         medoids = val.cluster_medoids(D, labels)
         out["davies_bouldin"] = val.db_distance_space(D, labels, medoids)
@@ -197,8 +240,14 @@ def _select(rows, elbow_pos, ambiguous) -> int:
         eligible = [r for r in rows if abs(r["k"] - k_e) <= 1]
     else:
         eligible = list(rows)
-    best = min(eligible, key=lambda r: (r["support_rank"], r["dispersion"],
-                                        r["k"]))
+    def _key(r):
+        disp = r["dispersion"]
+        # nan = partition with no within-cluster spread (see
+        # within_cluster_dispersion): never the preferred tie-break.
+        return (r["support_rank"],
+                disp if np.isfinite(disp) else float("inf"), r["k"])
+
+    best = min(eligible, key=_key)
     return int(best["k"])
 
 
@@ -227,7 +276,8 @@ def run(X, D, n_atoms, cfg, out_dir, logger=None) -> dict:
     for k in range(low, high + 1):
         labels, algorithm = _kmeans_labels(X, k, scan_cfg, seed)
         row = {"k": k,
-               "dispersion": within_cluster_dispersion(D, labels),
+               "dispersion": within_cluster_dispersion(D, labels, X=X,
+                                                       n_atoms=n_atoms),
                **_metrics_for(X, D, labels, scan_cfg, seed + k)}
         rows.append(row)
         if logger:
@@ -351,7 +401,8 @@ def run_per_method(X, D, n_atoms, cfg, out_dir, logger=None) -> dict:
                                    family, k, exc)
                 continue
             rows.append({"k": k, "dispersion":
-                         within_cluster_dispersion(D, labels),
+                         within_cluster_dispersion(D, labels, X=X,
+                                                   n_atoms=n_atoms),
                          "solution": name,
                          **_metrics_for(X, D, labels, cfg, seed + k)})
         if len(rows) < 3:

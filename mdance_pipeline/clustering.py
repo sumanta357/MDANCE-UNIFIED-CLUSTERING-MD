@@ -615,6 +615,21 @@ def run_all(X, D, N_atoms, cfg, logger, coverage: dict | None = None
     D_ok = D is not None
     sols: list[Solution] = []
     not_run: dict[str, str] = {}
+    # Failed attempts are recorded per family. They are not usable solutions,
+    # so they are not appended to `sols`, but they must still be counted:
+    # coverage used to count `s.error` among `sols`, where only successful
+    # solutions ever arrive, so `failed_solutions` was always 0.
+    failures: dict[str, list[str]] = {}
+
+    def _collect(sol: Solution) -> None:
+        """Append a successful solution, or record the failure with its family."""
+        if sol.error:
+            fam = str(sol.family).split("/")[0]
+            failures.setdefault(fam, []).append(str(sol.error))
+            logger.warning("skip %s: %s", sol.name, sol.error)
+        else:
+            sols.append(sol)
+
     helm_cap = int(cl.get("helm_max_frames", 20000))
     if not D_ok:
         for fam in ("equal", "mdbirch", "dbscan", "agglom", "helm",
@@ -642,10 +657,7 @@ def run_all(X, D, N_atoms, cfg, logger, coverage: dict | None = None
             sol = run_nani(X, N_atoms, k, init_type,
                            percentage=int(cl.get("nani_percentage", 10)),
                            seed=seed)
-            if sol.error:
-                logger.warning("skip %s: %s", sol.name, sol.error)
-            else:
-                sols.append(sol)
+            _collect(sol)
 
     # --- Divine (native; metric hard-coded MSD upsteam) ---
     for split in cl.get("divine_splits", ["weighted_MSD"]):
@@ -661,10 +673,7 @@ def run_all(X, D, N_atoms, cfg, logger, coverage: dict | None = None
                                      refine=bool(cl.get("divine_refine", True)),
                                      percentage=int(cl.get(
                                          "nani_percentage", 10)))
-                    if sol.error:
-                        logger.warning("skip %s: %s", sol.name, sol.error)
-                    else:
-                        sols.append(sol)
+                    _collect(sol)
 
     # --- eQual (native; threshold sweep) ---
     if D_ok:
@@ -685,10 +694,7 @@ def run_all(X, D, N_atoms, cfg, logger, coverage: dict | None = None
         for thr in thresholds:
             sol = run_equal(X, N_atoms, thr, seed_method=seed_method,
                             min_samples=equal_min_samples)
-            if sol.error:
-                logger.warning("skip %s: %s", sol.name, sol.error)
-            else:
-                sols.append(sol)
+            _collect(sol)
 
     # --- mdBirch (native; threshold sweep) ---
     if D_ok:
@@ -699,10 +705,7 @@ def run_all(X, D, N_atoms, cfg, logger, coverage: dict | None = None
         bf = int(cl.get("mdbirch_branching_factor", 50))
         for thr in thresholds:
             sol = run_mdbirch(X, thr, branching_factor=bf, n_atoms=N_atoms)
-            if sol.error:
-                logger.warning("skip %s: %s", sol.name, sol.error)
-            else:
-                sols.append(sol)
+            _collect(sol)
 
     # --- HELM (native; refines a coarse k-means partition) ---
     if cl.get("helm_enabled", True) and n <= helm_cap and D_ok:
@@ -716,10 +719,7 @@ def run_all(X, D, N_atoms, cfg, logger, coverage: dict | None = None
                     continue
                 sol = run_helm(X, N_atoms, k, base,
                                merge_scheme=scheme, link=cl.get("helm_link"))
-                if sol.error:
-                    logger.warning("skip %s: %s", sol.name, sol.error)
-                else:
-                    sols.append(sol)
+                _collect(sol)
 
     # --- pipeline-added baselines ---
     if cl.get("baselines_enabled", True) and D_ok:
@@ -729,10 +729,8 @@ def run_all(X, D, N_atoms, cfg, logger, coverage: dict | None = None
             linkage_arg = "ward" if linkage == "ward_on_coords" else linkage
             for k in agglom_ks:
                 sol = run_agglomerative(X, D, k, linkage=linkage_arg)
-                if sol.error:
-                    logger.warning("skip %s: %s", sol.name, sol.error)
-                else:
-                    sols.append(sol)
+                _collect(sol)
+
         condensed = upper_desc_vals(D)
         min_samples = int(cl.get("dbscan_min_samples", 5))
         eps_list = [float(np.quantile(condensed, q))
@@ -742,10 +740,7 @@ def run_all(X, D, N_atoms, cfg, logger, coverage: dict | None = None
         eps_list += nn_distance_thresholds(D)
         for eps in sorted(set(e for e in eps_list if e > 0)):
             sol = run_dbscan(D, eps, min_samples=min_samples)
-            if sol.error:
-                logger.warning("skip %s: %s", sol.name, sol.error)
-            else:
-                sols.append(sol)
+            _collect(sol)
 
     logger.info("Executed %d clustering solutions.", len(sols))
     if coverage is not None:
@@ -758,9 +753,11 @@ def run_all(X, D, N_atoms, cfg, logger, coverage: dict | None = None
             ss = by_family.get(fam, [])
             counts = [int(s.n_clusters) for s in ss]
             usable = [c for c in counts if c >= 2]
+            failed = failures.get(fam, [])
             reason = not_run.get(fam)
             if reason is None and not ss:
-                reason = "no solution produced"
+                reason = (f"all {len(failed)} attempt(s) failed: {failed[0]}"
+                          if failed else "no solution produced")
             coverage[fam] = {
                 "status": ("usable" if usable
                            else ("degenerate" if ss else "not_run")),
@@ -769,7 +766,7 @@ def run_all(X, D, N_atoms, cfg, logger, coverage: dict | None = None
                 "solutions": len(ss),
                 "usable_solutions": len(usable),
                 "cluster_counts": sorted(set(counts)),
-                "failed_solutions": sum(1 for s in ss if s.error),
+                "failed_solutions": len(failed),
             }
         coverage["gromos"] = {
             "status": "deferred",
@@ -781,6 +778,11 @@ def run_all(X, D, N_atoms, cfg, logger, coverage: dict | None = None
             logger.info("  method coverage %-9s %-10s %s", fam,
                         info["status"],
                         info["reason"] or f"clusters {info['cluster_counts']}")
+        if failures:
+            logger.warning("%d clustering attempt(s) failed and were skipped: "
+                           "%s", sum(len(v) for v in failures.values()),
+                           ", ".join(f"{fam}={len(v)}"
+                                     for fam, v in sorted(failures.items())))
     return sols
 
 

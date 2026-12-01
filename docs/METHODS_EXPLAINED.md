@@ -445,7 +445,7 @@ same metrics, all computed from the same MSD matrix.
 
 | Metric | Plain meaning | Better when | Weight |
 |---|---|---|---|
-| Silhouette | How much closer a frame is to its own cluster than to the nearest other cluster | Higher | 0.22 |
+| Silhouette | How much closer a frame is to its own cluster than to the nearest other cluster (noise points are excluded, not scored as a cluster) | Higher | 0.22 |
 | Davies–Bouldin | Within-cluster spread divided by between-cluster distance, generalised to MSD space | Lower | 0.18 |
 | Calinski–Harabasz | Between-cluster separation divided by within-cluster spread | Higher | 0.14 |
 | Bootstrap stability | Re-run the method on 80% subsamples and measure ARI agreement | Higher | 0.16 |

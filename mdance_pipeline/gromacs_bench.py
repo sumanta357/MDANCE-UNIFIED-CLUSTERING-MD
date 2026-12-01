@@ -235,6 +235,13 @@ def benchmark(sols: list[Solution], D, X, cfg, logger, pre_info,
     if not bench.get("enabled", True):
         logger.info("GROMACS benchmark disabled by config.")
         return {}
+    if D is None:
+        # Nothing to benchmark on: the analysis exceeds
+        # features.max_frames_for_full_matrix, so no pairwise MDANCE-MSD matrix
+        # was materialised. Report it instead of crashing on a None matrix.
+        logger.warning("GROMACS benchmark skipped: no distance matrix "
+                       "(analysis frames exceed max_frames_for_full_matrix).")
+        return {}
     work_dir = os.path.join(out_dir, output_layout.INTERMEDIATE_DIR,
                             "gromacs_benchmark")
     os.makedirs(work_dir, exist_ok=True)
